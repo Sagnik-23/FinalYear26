@@ -1,17 +1,29 @@
-import fs from "fs";
-import crypto from "crypto";
-
 /*
 |--------------------------------------------------------------------------
-| Windows PE Parser & Static Feature Extractor
+| Windows PE Parser & Static Feature Extractor (Phase 1 Hardened)
 |--------------------------------------------------------------------------
 */
+
+export const PARSER_VERSION = "1.1.0";
+
+export const ENTROPY_THRESHOLDS = {
+  PACKED_OVERALL: 7.0,
+  HIGH_OVERALL: 7.1,
+  HIGH_SECTION: 7.3,
+};
+
+const MAX_SECTIONS = 96; // Windows loader limit
+const MAX_IMPORT_DESCRIPTORS = 256;
+const MAX_IMPORTS_PER_DLL = 500;
+const MAX_TOTAL_IMPORTS = 5000;
+const MIN_REASONABLE_TIMESTAMP = Date.UTC(1990, 0, 1) / 1000;
 
 const MACHINE_TYPES = {
   0x014c: "IMAGE_FILE_MACHINE_I386 (x86 32-bit)",
   0x8664: "IMAGE_FILE_MACHINE_AMD64 (x64 64-bit)",
   0x0200: "IMAGE_FILE_MACHINE_IA64 (Intel Itanium)",
   0x01c0: "IMAGE_FILE_MACHINE_ARM (ARM little endian)",
+  0x01c4: "IMAGE_FILE_MACHINE_ARMNT (ARM Thumb-2)",
   0xaa64: "IMAGE_FILE_MACHINE_ARM64 (ARM64 little endian)",
 };
 
@@ -80,19 +92,61 @@ const SUSPICIOUS_APIS = {
 
 /*
 |--------------------------------------------------------------------------
-| Calculate Shannon Entropy
+| Validate PE Magic Bytes & Minimum Structure
+|--------------------------------------------------------------------------
+*/
+export const validatePEBuffer = (buffer) => {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 64) {
+    return {
+      valid: false,
+      reason: "File too small to be a valid Windows PE file (minimum 64 bytes).",
+    };
+  }
+
+  // DOS header magic: 'MZ' (0x4D 0x5A)
+  if (buffer[0] !== 0x4d || buffer[1] !== 0x5a) {
+    return {
+      valid: false,
+      reason: "Invalid DOS Header signature (expected 'MZ' magic bytes).",
+    };
+  }
+
+  const peOffset = buffer.readUInt32LE(0x3c);
+  if (peOffset < 0x40 || peOffset > buffer.length - 24) {
+    return {
+      valid: false,
+      reason: "Invalid PE header pointer (e_lfanew out of bounds).",
+    };
+  }
+
+  // NT signature: 'PE\0\0'
+  const peSignature = buffer.readUInt32LE(peOffset);
+  if (peSignature !== 0x00004550) {
+    return {
+      valid: false,
+      reason: "Invalid PE Header signature (expected 'PE\\0\\0').",
+    };
+  }
+
+  return { valid: true, peOffset };
+};
+
+/*
+|--------------------------------------------------------------------------
+| Calculate Shannon Entropy (0.00 - 8.00)
 |--------------------------------------------------------------------------
 */
 export const calculateEntropy = (buffer) => {
   if (!buffer || buffer.length === 0) return 0;
-  const frequency = new Array(256).fill(0);
+  const frequency = new Uint32Array(256);
   for (let i = 0; i < buffer.length; i++) {
     frequency[buffer[i]]++;
   }
   let entropy = 0;
+  const len = buffer.length;
   for (let i = 0; i < 256; i++) {
     if (frequency[i] === 0) continue;
-    const p = frequency[i] / buffer.length;
+    const p = frequency[i] / len;
     entropy -= p * Math.log2(p);
   }
   return Number(entropy.toFixed(2));
@@ -100,13 +154,24 @@ export const calculateEntropy = (buffer) => {
 
 /*
 |--------------------------------------------------------------------------
-| Helper: RVA to File Offset Converter
+| Helper: RVA to File Offset Converter (Strict Raw Bounds)
 |--------------------------------------------------------------------------
 */
-const rvaToFileOffset = (rva, sections) => {
+const rvaToFileOffset = (rva, sections, bufferLength) => {
+  if (!Number.isFinite(rva) || rva < 0) return null;
+
   for (const sec of sections) {
-    if (rva >= sec.virtualAddress && rva < sec.virtualAddress + Math.max(sec.virtualSize, sec.rawSize)) {
-      return sec.pointerToRawData + (rva - sec.virtualAddress);
+    if (sec.rawSize <= 0 || sec.pointerToRawData <= 0 || sec.pointerToRawData >= bufferLength) {
+      continue;
+    }
+    const availableRaw = Math.min(sec.rawSize, bufferLength - sec.pointerToRawData);
+    const secStart = sec.virtualAddress;
+    const secEnd = secStart + availableRaw;
+    if (rva >= secStart && rva < secEnd) {
+      const offset = sec.pointerToRawData + (rva - secStart);
+      if (offset >= 0 && offset < bufferLength) {
+        return offset;
+      }
     }
   }
   return null;
@@ -114,13 +179,18 @@ const rvaToFileOffset = (rva, sections) => {
 
 /*
 |--------------------------------------------------------------------------
-| Helper: Read Null-Terminated ASCII String
+| Helper: Read Printable Null-Terminated ASCII String (capped at 255 chars)
 |--------------------------------------------------------------------------
 */
-const readAsciiString = (buffer, offset, maxLength = 256) => {
-  if (offset < 0 || offset >= buffer.length) return "";
+const readAsciiString = (buffer, offset, maxLength = 255) => {
+  if (offset === null || offset < 0 || offset >= buffer.length) return "";
+  const cappedMax = Math.min(maxLength, 255);
   let end = offset;
-  while (end < buffer.length && end - offset < maxLength && buffer[end] !== 0) {
+  while (end < buffer.length && end - offset < cappedMax) {
+    const byte = buffer[end];
+    if (byte === 0) break;
+    // Stop at non-printable ASCII bytes from corrupted/crafted import names
+    if (byte < 0x20 || byte > 0x7e) break;
     end++;
   }
   return buffer.toString("ascii", offset, end);
@@ -128,44 +198,41 @@ const readAsciiString = (buffer, offset, maxLength = 256) => {
 
 /*
 |--------------------------------------------------------------------------
-| Parse PE Binary Structure
+| Parse PE Binary Structure (PE32 & PE32+)
 |--------------------------------------------------------------------------
 */
 export const parsePEBinary = (buffer) => {
-  if (buffer.length < 64) {
-    throw new Error("File too small to be a valid Windows PE file.");
+  const validation = validatePEBuffer(buffer);
+  if (!validation.valid) {
+    throw new Error(validation.reason);
   }
 
-  // 1. DOS Header Check ('MZ')
-  const dosMagic = buffer.toString("ascii", 0, 2);
-  if (dosMagic !== "MZ") {
-    throw new Error("Invalid DOS Header signature (Expected 'MZ').");
-  }
+  const peOffset = validation.peOffset;
+  const indicators = [];
+  let suspiciousScore = 0;
 
-  // 2. PE Header Offset (e_lfanew at 0x3C)
-  const peOffset = buffer.readUInt32LE(0x3c);
-  if (peOffset + 24 > buffer.length) {
-    throw new Error("Invalid PE header pointer (e_lfanew points outside buffer).");
-  }
-
-  // 3. PE Signature Check ('PE\0\0')
-  const peSignature = buffer.readUInt32LE(peOffset);
-  if (peSignature !== 0x00004550) {
-    throw new Error("Invalid PE Header signature (Expected 'PE\\0\\0').");
-  }
-
-  // 4. COFF / File Header (20 bytes starting at peOffset + 4)
+  // COFF / File Header (20 bytes starting at peOffset + 4)
   const fileHeaderOffset = peOffset + 4;
   const machine = buffer.readUInt16LE(fileHeaderOffset);
-  const numberOfSections = buffer.readUInt16LE(fileHeaderOffset + 2);
+  const declaredSections = buffer.readUInt16LE(fileHeaderOffset + 2);
   const timeDateStamp = buffer.readUInt32LE(fileHeaderOffset + 4);
   const sizeOfOptionalHeader = buffer.readUInt16LE(fileHeaderOffset + 16);
-  const fileCharacteristics = buffer.readUInt16LE(fileHeaderOffset + 18);
 
-  const compileTime = new Date(timeDateStamp * 1000);
+  const maxReasonableTimestamp = Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60;
+  let compileTime = null;
+  if (timeDateStamp >= MIN_REASONABLE_TIMESTAMP && timeDateStamp <= maxReasonableTimestamp) {
+    compileTime = new Date(timeDateStamp * 1000);
+  } else {
+    indicators.push({
+      type: "timestamp_anomaly",
+      severity: "low",
+      description: `Unusual or zeroed COFF TimeDateStamp (0x${timeDateStamp.toString(16)}). Possible timestomping or stripped metadata.`,
+    });
+  }
+
   const machineType = MACHINE_TYPES[machine] || `Unknown Architecture (0x${machine.toString(16)})`;
 
-  // 5. Optional Header (if present)
+  // Optional Header (bounds-checked)
   let is64Bit = false;
   let entryPointRva = 0;
   let imageBase = 0n;
@@ -176,18 +243,35 @@ export const parsePEBinary = (buffer) => {
   let exportDirSize = 0;
 
   const optionalHeaderOffset = fileHeaderOffset + 20;
-  if (sizeOfOptionalHeader > 0 && optionalHeaderOffset + sizeOfOptionalHeader <= buffer.length) {
-    const magic = buffer.readUInt16LE(optionalHeaderOffset);
-    is64Bit = magic === 0x20b; // PE32+ (64-bit)
+  const hasOptionalHeader =
+    sizeOfOptionalHeader >= 2 && optionalHeaderOffset <= buffer.length - sizeOfOptionalHeader;
 
-    entryPointRva = buffer.readUInt32LE(optionalHeaderOffset + 16);
+  if (hasOptionalHeader) {
+    const magic = buffer.readUInt16LE(optionalHeaderOffset);
+    if (magic === 0x20b) {
+      is64Bit = true;
+    } else if (magic === 0x10b) {
+      is64Bit = false;
+    } else {
+      indicators.push({
+        type: "malformed_header",
+        severity: "low",
+        description: `Unrecognized Optional Header magic (0x${magic.toString(16)}).`,
+      });
+    }
+
+    if (sizeOfOptionalHeader >= 20) {
+      entryPointRva = buffer.readUInt32LE(optionalHeaderOffset + 16);
+    }
 
     if (is64Bit) {
-      imageBase = buffer.readBigUInt64LE(optionalHeaderOffset + 24);
-      const sub = buffer.readUInt16LE(optionalHeaderOffset + 68);
-      subsystem = SUBSYSTEM_TYPES[sub] || `Other (${sub})`;
-
-      // Data Directories (offset 112 for PE32+)
+      if (sizeOfOptionalHeader >= 32) {
+        imageBase = buffer.readBigUInt64LE(optionalHeaderOffset + 24);
+      }
+      if (sizeOfOptionalHeader >= 70) {
+        const sub = buffer.readUInt16LE(optionalHeaderOffset + 68);
+        subsystem = SUBSYSTEM_TYPES[sub] || `Other (${sub})`;
+      }
       if (sizeOfOptionalHeader >= 128) {
         exportDirRva = buffer.readUInt32LE(optionalHeaderOffset + 112);
         exportDirSize = buffer.readUInt32LE(optionalHeaderOffset + 116);
@@ -195,11 +279,13 @@ export const parsePEBinary = (buffer) => {
         importDirSize = buffer.readUInt32LE(optionalHeaderOffset + 124);
       }
     } else {
-      imageBase = BigInt(buffer.readUInt32LE(optionalHeaderOffset + 28));
-      const sub = buffer.readUInt16LE(optionalHeaderOffset + 68);
-      subsystem = SUBSYSTEM_TYPES[sub] || `Other (${sub})`;
-
-      // Data Directories (offset 96 for PE32)
+      if (sizeOfOptionalHeader >= 32) {
+        imageBase = BigInt(buffer.readUInt32LE(optionalHeaderOffset + 28));
+      }
+      if (sizeOfOptionalHeader >= 70) {
+        const sub = buffer.readUInt16LE(optionalHeaderOffset + 68);
+        subsystem = SUBSYSTEM_TYPES[sub] || `Other (${sub})`;
+      }
       if (sizeOfOptionalHeader >= 112) {
         exportDirRva = buffer.readUInt32LE(optionalHeaderOffset + 96);
         exportDirSize = buffer.readUInt32LE(optionalHeaderOffset + 100);
@@ -207,32 +293,50 @@ export const parsePEBinary = (buffer) => {
         importDirSize = buffer.readUInt32LE(optionalHeaderOffset + 108);
       }
     }
+  } else if (sizeOfOptionalHeader > 0) {
+    indicators.push({
+      type: "malformed_header",
+      severity: "medium",
+      description: "Optional Header size extends beyond file boundary.",
+    });
+    suspiciousScore += 10;
   }
 
-  // 6. Section Headers (Immediately following Optional Header, 40 bytes each)
+  // Section Headers (immediately after Optional Header, 40 bytes each)
   const sectionTableOffset = optionalHeaderOffset + sizeOfOptionalHeader;
+  const sectionCountToParse = Math.min(declaredSections, MAX_SECTIONS);
+  if (declaredSections > MAX_SECTIONS) {
+    indicators.push({
+      type: "malformed_header",
+      severity: "medium",
+      description: `Declared section count (${declaredSections}) exceeds Windows loader limit (${MAX_SECTIONS}); truncated.`,
+    });
+    suspiciousScore += 15;
+  }
+
   const sections = [];
-
-  for (let i = 0; i < numberOfSections; i++) {
+  for (let i = 0; i < sectionCountToParse; i++) {
     const secOffset = sectionTableOffset + i * 40;
-    if (secOffset + 40 > buffer.length) break;
+    if (secOffset > buffer.length - 40) break;
 
-    const rawName = buffer.toString("ascii", secOffset, secOffset + 8);
-    const name = rawName.replace(/\0/g, "").trim() || `.sec_${i}`;
+    const rawName = readAsciiString(buffer, secOffset, 8).trim();
+    const name = rawName || `.sec_${i}`;
     const virtualSize = buffer.readUInt32LE(secOffset + 8);
     const virtualAddress = buffer.readUInt32LE(secOffset + 12);
     const rawSize = buffer.readUInt32LE(secOffset + 16);
     const pointerToRawData = buffer.readUInt32LE(secOffset + 20);
     const characteristics = buffer.readUInt32LE(secOffset + 36);
 
-    // Compute real section entropy if raw data exists
+    // Compute section entropy strictly within buffer bounds
     let sectionEntropy = 0;
-    if (pointerToRawData > 0 && rawSize > 0 && pointerToRawData + rawSize <= buffer.length) {
-      const sectionSlice = buffer.subarray(pointerToRawData, pointerToRawData + rawSize);
-      sectionEntropy = calculateEntropy(sectionSlice);
+    if (pointerToRawData > 0 && rawSize > 0 && pointerToRawData < buffer.length) {
+      const endOffset = Math.min(pointerToRawData + rawSize, buffer.length);
+      if (endOffset > pointerToRawData) {
+        const sectionSlice = buffer.subarray(pointerToRawData, endOffset);
+        sectionEntropy = calculateEntropy(sectionSlice);
+      }
     }
 
-    // Decode characteristics flags
     const charFlags = [];
     if (characteristics & 0x00000020) charFlags.push("CODE");
     if (characteristics & 0x00000040) charFlags.push("INITIALIZED_DATA");
@@ -242,104 +346,114 @@ export const parsePEBinary = (buffer) => {
     if (characteristics & 0x80000000) charFlags.push("WRITE");
 
     sections.push({
-      name,
+      name: name.slice(0, 100),
       virtualSize,
-      virtualAddress,
       rawSize,
-      pointerToRawData,
       entropy: sectionEntropy,
       characteristics: charFlags.join(" | ") || "NONE",
       rawCharacteristics: characteristics,
+      virtualAddress,
+      pointerToRawData,
       isExecutable: (characteristics & 0x20000000) !== 0,
       isWritable: (characteristics & 0x80000000) !== 0,
     });
   }
 
-  // 7. Parse Real Import Table (Import Directory Descriptors)
+  // Parse Import Table (bounded to protect against malformed / cyclic PE structures)
   const imports = [];
   if (importDirRva > 0 && importDirSize > 0) {
-    let importDescOffset = rvaToFileOffset(importDirRva, sections);
+    let importDescOffset = rvaToFileOffset(importDirRva, sections, buffer.length);
+    let descriptorCount = 0;
 
-    if (importDescOffset && importDescOffset < buffer.length) {
-      while (importDescOffset + 20 <= buffer.length) {
-        const originalFirstThunk = buffer.readUInt32LE(importDescOffset);
-        const timeStamp = buffer.readUInt32LE(importDescOffset + 4);
-        const forwarderChain = buffer.readUInt32LE(importDescOffset + 8);
-        const nameRva = buffer.readUInt32LE(importDescOffset + 12);
-        const firstThunk = buffer.readUInt32LE(importDescOffset + 16);
+    while (
+      importDescOffset !== null &&
+      importDescOffset <= buffer.length - 20 &&
+      descriptorCount < MAX_IMPORT_DESCRIPTORS &&
+      imports.length < MAX_TOTAL_IMPORTS
+    ) {
+      const originalFirstThunk = buffer.readUInt32LE(importDescOffset);
+      const nameRva = buffer.readUInt32LE(importDescOffset + 12);
+      const firstThunk = buffer.readUInt32LE(importDescOffset + 16);
 
-        // Null descriptor terminates the array
-        if (originalFirstThunk === 0 && nameRva === 0 && firstThunk === 0) {
-          break;
-        }
-
-        const dllNameOffset = rvaToFileOffset(nameRva, sections);
-        const dllName = dllNameOffset ? readAsciiString(buffer, dllNameOffset) : "Unknown.dll";
-
-        // Thunk table offset (Prefer OriginalFirstThunk / Import Lookup Table, fallback to FirstThunk)
-        const thunkRva = originalFirstThunk !== 0 ? originalFirstThunk : firstThunk;
-        let thunkOffset = rvaToFileOffset(thunkRva, sections);
-
-        if (thunkOffset && thunkOffset < buffer.length) {
-          let funcIdx = 0;
-          while (thunkOffset < buffer.length && funcIdx < 500) {
-            let isOrdinal = false;
-            let functionName = "";
-
-            if (is64Bit) {
-              if (thunkOffset + 8 > buffer.length) break;
-              const thunkVal = buffer.readBigUInt64LE(thunkOffset);
-              if (thunkVal === 0n) break;
-              if (thunkVal & 0x8000000000000000n) {
-                isOrdinal = true;
-                functionName = `Ordinal_${Number(thunkVal & 0xffffn)}`;
-              } else {
-                const hintNameOffset = rvaToFileOffset(Number(thunkVal & 0x7fffffffn), sections);
-                if (hintNameOffset && hintNameOffset + 2 < buffer.length) {
-                  functionName = readAsciiString(buffer, hintNameOffset + 2);
-                }
-              }
-              thunkOffset += 8;
-            } else {
-              if (thunkOffset + 4 > buffer.length) break;
-              const thunkVal = buffer.readUInt32LE(thunkOffset);
-              if (thunkVal === 0) break;
-              if (thunkVal & 0x80000000) {
-                isOrdinal = true;
-                functionName = `Ordinal_${thunkVal & 0xffff}`;
-              } else {
-                const hintNameOffset = rvaToFileOffset(thunkVal & 0x7fffffff, sections);
-                if (hintNameOffset && hintNameOffset + 2 < buffer.length) {
-                  functionName = readAsciiString(buffer, hintNameOffset + 2);
-                }
-              }
-              thunkOffset += 4;
-            }
-
-            if (functionName) {
-              imports.push({
-                dllName,
-                functionName,
-                isOrdinal,
-                isSuspicious: SUSPICIOUS_APIS[functionName] ? 1 : 0,
-              });
-            }
-            funcIdx++;
-          }
-        }
-
-        importDescOffset += 20;
+      if (originalFirstThunk === 0 && nameRva === 0 && firstThunk === 0) {
+        break;
       }
+
+      const dllNameOffset = rvaToFileOffset(nameRva, sections, buffer.length);
+      const parsedDllName = dllNameOffset !== null ? readAsciiString(buffer, dllNameOffset, 255) : "";
+      const dllName = parsedDllName || "Unknown.dll";
+
+      const thunkRva = originalFirstThunk !== 0 ? originalFirstThunk : firstThunk;
+      let thunkOffset = rvaToFileOffset(thunkRva, sections, buffer.length);
+
+      if (thunkOffset !== null && thunkOffset < buffer.length) {
+        let funcIdx = 0;
+        const entryWidth = is64Bit ? 8 : 4;
+
+        while (
+          thunkOffset <= buffer.length - entryWidth &&
+          funcIdx < MAX_IMPORTS_PER_DLL &&
+          imports.length < MAX_TOTAL_IMPORTS
+        ) {
+          let isOrdinal = false;
+          let functionName = "";
+
+          if (is64Bit) {
+            const thunkVal = buffer.readBigUInt64LE(thunkOffset);
+            if (thunkVal === 0n) break;
+            if (thunkVal & 0x8000000000000000n) {
+              isOrdinal = true;
+              functionName = `Ordinal_${Number(thunkVal & 0xffffn)}`;
+            } else {
+              const hintNameOffset = rvaToFileOffset(
+                Number(thunkVal & 0x7fffffffn),
+                sections,
+                buffer.length
+              );
+              if (hintNameOffset !== null && hintNameOffset + 2 < buffer.length) {
+                functionName = readAsciiString(buffer, hintNameOffset + 2, 255);
+              }
+            }
+          } else {
+            const thunkVal = buffer.readUInt32LE(thunkOffset);
+            if (thunkVal === 0) break;
+            if (thunkVal & 0x80000000) {
+              isOrdinal = true;
+              functionName = `Ordinal_${thunkVal & 0xffff}`;
+            } else {
+              const hintNameOffset = rvaToFileOffset(
+                thunkVal & 0x7fffffff,
+                sections,
+                buffer.length
+              );
+              if (hintNameOffset !== null && hintNameOffset + 2 < buffer.length) {
+                functionName = readAsciiString(buffer, hintNameOffset + 2, 255);
+              }
+            }
+          }
+
+          if (functionName) {
+            imports.push({
+              dllName: dllName.slice(0, 255),
+              functionName: functionName.slice(0, 255),
+              isOrdinal,
+              isSuspicious: SUSPICIOUS_APIS[functionName] ? 1 : 0,
+            });
+          }
+
+          thunkOffset += entryWidth;
+          funcIdx++;
+        }
+      }
+
+      importDescOffset += 20;
+      descriptorCount++;
     }
   }
 
-  // 8. Indicators & Risk Heuristics Evaluation
-  const indicators = [];
-  let suspiciousScore = 0;
-
-  // Rule: High Section or Overall Entropy (Packed / Obfuscated)
+  // Indicators & Risk Heuristics Evaluation
   const overallEntropy = calculateEntropy(buffer);
-  if (overallEntropy > 7.1) {
+  if (overallEntropy > ENTROPY_THRESHOLDS.HIGH_OVERALL) {
     indicators.push({
       type: "entropy",
       severity: "high",
@@ -348,9 +462,8 @@ export const parsePEBinary = (buffer) => {
     suspiciousScore += 30;
   }
 
-  // Rule: Anomalous Section Entropies
   for (const sec of sections) {
-    if (sec.entropy > 7.3) {
+    if (sec.entropy > ENTROPY_THRESHOLDS.HIGH_SECTION) {
       indicators.push({
         type: "section_entropy",
         severity: "high",
@@ -359,7 +472,6 @@ export const parsePEBinary = (buffer) => {
       suspiciousScore += 20;
     }
 
-    // Writable & Executable section (W^X violation - common in self-modifying malware)
     if (sec.isExecutable && sec.isWritable) {
       indicators.push({
         type: "wx_section",
@@ -370,7 +482,6 @@ export const parsePEBinary = (buffer) => {
     }
   }
 
-  // Rule: Suspicious API evaluation
   const detectedApis = new Set();
   for (const imp of imports) {
     const apiMeta = SUSPICIOUS_APIS[imp.functionName];
@@ -385,7 +496,6 @@ export const parsePEBinary = (buffer) => {
     }
   }
 
-  // Cap risk score between 0 and 100
   const normalizedScore = Math.min(Math.max(suspiciousScore, 0), 100);
 
   return {
@@ -394,12 +504,15 @@ export const parsePEBinary = (buffer) => {
     machineType,
     subsystem,
     is64Bit,
+    hasExports: exportDirRva > 0 && exportDirSize > 0,
     sections,
     imports,
     indicators,
     entropy: overallEntropy,
     suspiciousScore: normalizedScore,
-    isPacked: overallEntropy > 7.0 || sections.some((s) => s.entropy > 7.3),
+    isPacked:
+      overallEntropy > ENTROPY_THRESHOLDS.PACKED_OVERALL ||
+      sections.some((s) => s.entropy > ENTROPY_THRESHOLDS.HIGH_SECTION),
     isSuspicious: normalizedScore >= 40,
     compileTime,
   };

@@ -1,6 +1,6 @@
 import fs from "fs";
 import crypto from "crypto";
-import { parsePEBinary, calculateEntropy } from "../utils/peParser.js";
+import { parsePEBinary, calculateEntropy, ENTROPY_THRESHOLDS } from "../utils/peParser.js";
 
 /*
 |--------------------------------------------------------------------------
@@ -8,34 +8,30 @@ import { parsePEBinary, calculateEntropy } from "../utils/peParser.js";
 |--------------------------------------------------------------------------
 */
 
-export const analyzePE = async (filePath) => {
-  const buffer = fs.readFileSync(filePath);
+export const computeBufferHashes = (buffer) => ({
+  md5: crypto.createHash("md5").update(buffer).digest("hex"),
+  sha1: crypto.createHash("sha1").update(buffer).digest("hex"),
+  sha256: crypto.createHash("sha256").update(buffer).digest("hex"),
+});
 
-  /*
-  |--------------------------------------------------------------------------
-  | 1. Cryptographic Hashes
-  |--------------------------------------------------------------------------
-  */
-  const md5 = crypto.createHash("md5").update(buffer).digest("hex");
-  const sha1 = crypto.createHash("sha1").update(buffer).digest("hex");
-  const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+/**
+ * Analyze an already-loaded PE buffer without re-reading from disk.
+ * Never throws on malformed binary structures; falls back to entropy-only metadata.
+ */
+export const analyzePEBuffer = (buffer, precomputedHashes = null) => {
+  const hashes = precomputedHashes || computeBufferHashes(buffer);
 
-  /*
-  |--------------------------------------------------------------------------
-  | 2. Dynamic PE Binary Parsing
-  |--------------------------------------------------------------------------
-  */
   try {
     const parsed = parsePEBinary(buffer);
 
     return {
-      md5,
-      sha1,
-      sha256,
+      ...hashes,
       entropy: parsed.entropy,
       suspiciousScore: parsed.suspiciousScore,
       isPacked: parsed.isPacked,
       isSuspicious: parsed.isSuspicious,
+      is64Bit: parsed.is64Bit,
+      hasExports: parsed.hasExports,
       compileTime: parsed.compileTime,
       entryPoint: parsed.entryPoint,
       imageBase: parsed.imageBase,
@@ -46,18 +42,18 @@ export const analyzePE = async (filePath) => {
       indicators: parsed.indicators,
     };
   } catch (error) {
-    console.warn(`[PE Analyzer] Fallback on parsing error: ${error.message}`);
     const overallEntropy = calculateEntropy(buffer);
+    const isHighEntropy = overallEntropy > ENTROPY_THRESHOLDS.PACKED_OVERALL;
 
     return {
-      md5,
-      sha1,
-      sha256,
+      ...hashes,
       entropy: overallEntropy,
-      suspiciousScore: overallEntropy > 7 ? 40 : 10,
-      isPacked: overallEntropy > 7,
-      isSuspicious: overallEntropy > 7,
-      compileTime: new Date(),
+      suspiciousScore: isHighEntropy ? 40 : 10,
+      isPacked: isHighEntropy,
+      isSuspicious: isHighEntropy,
+      is64Bit: false,
+      hasExports: false,
+      compileTime: null,
       entryPoint: "N/A (Raw/Malformed)",
       imageBase: "N/A",
       subsystem: "Unknown (Non-standard PE)",
@@ -69,6 +65,8 @@ export const analyzePE = async (filePath) => {
           rawSize: buffer.length,
           entropy: overallEntropy,
           characteristics: "READ | UNPARSED",
+          isExecutable: false,
+          isWritable: false,
         },
       ],
       imports: [],
@@ -81,4 +79,12 @@ export const analyzePE = async (filePath) => {
       ],
     };
   }
+};
+
+/**
+ * Convenience wrapper for callers supplying a file path.
+ */
+export const analyzePE = async (filePath) => {
+  const buffer = await fs.promises.readFile(filePath);
+  return analyzePEBuffer(buffer);
 };

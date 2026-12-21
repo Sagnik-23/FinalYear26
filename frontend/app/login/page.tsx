@@ -1,27 +1,33 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import {
-  Shield,
-  Lock,
-  Mail,
-} from "lucide-react";
+import { Shield, Lock, Mail, AlertCircle } from "lucide-react";
+import axios from "axios";
 import api from "@/lib/axios";
 import { useAuth } from "@/context/AuthContext";
-import axios from "axios";
 
-export default function LoginPage() {
+const getSafeRedirect = (rawNext: string | null) => {
+  if (!rawNext || !rawNext.startsWith("/") || rawNext.startsWith("//")) {
+    return "/upload";
+  }
+  return rawNext;
+};
+
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { login } = useAuth();
   const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     email: "",
     password: "",
   });
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorMessage(null);
     setFormData({
       ...formData,
       [e.target.name]: e.target.value,
@@ -30,20 +36,23 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
 
     try {
       setLoading(true);
 
-      const res = await api.post("/auth/login", formData);
+      const res = await api.post("/auth/login", {
+        email: formData.email.trim(),
+        password: formData.password,
+      });
 
       login(res.data.token, res.data.user);
-      router.push("/upload");
+      router.push(getSafeRedirect(searchParams.get("next")));
     } catch (error: unknown) {
-      console.error(error);
       if (axios.isAxiosError(error)) {
-        alert(error.response?.data?.message || "Login failed");
+        setErrorMessage(error.response?.data?.message || "Login failed");
       } else {
-        alert("An unexpected error occurred during login.");
+        setErrorMessage("An unexpected error occurred during login.");
       }
     } finally {
       setLoading(false);
@@ -77,6 +86,13 @@ export default function LoginPage() {
           </p>
         </div>
 
+        {errorMessage && (
+          <div className="mb-5 flex items-start gap-2 rounded-2xl border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-300">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-5">
           {/* Email */}
@@ -91,7 +107,9 @@ export default function LoginPage() {
               <input
                 type="email"
                 name="email"
+                value={formData.email}
                 required
+                autoComplete="email"
                 placeholder="Enter your email"
                 className="w-full bg-transparent p-4 text-white outline-none placeholder:text-zinc-600"
                 onChange={handleChange}
@@ -111,7 +129,9 @@ export default function LoginPage() {
               <input
                 type="password"
                 name="password"
+                value={formData.password}
                 required
+                autoComplete="current-password"
                 placeholder="Enter your password"
                 className="w-full bg-transparent p-4 text-white outline-none placeholder:text-zinc-600"
                 onChange={handleChange}
@@ -144,5 +164,19 @@ export default function LoginPage() {
         <div className="absolute -bottom-20 left-1/2 h-40 w-40 -translate-x-1/2 rounded-full bg-emerald-500/20 blur-3xl" />
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-black text-zinc-400">
+          Loading...
+        </div>
+      }
+    >
+      <LoginForm />
+    </Suspense>
   );
 }

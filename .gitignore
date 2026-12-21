@@ -10,13 +10,19 @@ node_modules/
 !.env.example
 *.env
 
-# Uploaded Files & Binary Samples
+# Uploaded Files, Quarantine Storage & Binary Samples
 backend/src/uploads/*
 !backend/src/uploads/.gitkeep
+backend/quarantine/*
+!backend/quarantine/.gitkeep
 uploads/
 *.exe
 *.dll
 *.sys
+*.quarantine
+*.sample
+*.bin
+*.dmp
 
 # Logs & Debug
 npm-debug.log*
@@ -27,8 +33,11 @@ yarn-error.log*
 # Build Outputs & Next.js
 frontend/.next/
 frontend/out/
+frontend/next-env.d.ts
+*.tsbuildinfo
 build/
 dist/
+coverage/
 
 # OS / IDE files
 .DS_Store
