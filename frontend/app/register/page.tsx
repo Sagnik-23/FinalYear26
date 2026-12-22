@@ -53,7 +53,12 @@ export default function RegisterPage() {
       }
     } catch (error: unknown) {
       if (axios.isAxiosError(error)) {
-        setErrorMessage(error.response?.data?.message || "Registration failed");
+        const message =
+          error.response?.data?.message ||
+          (error.code === "ERR_NETWORK"
+            ? "Unable to reach the authentication server. Ensure the backend is running."
+            : error.message || "Registration failed");
+        setErrorMessage(message);
       } else {
         setErrorMessage("An unexpected error occurred during registration.");
       }

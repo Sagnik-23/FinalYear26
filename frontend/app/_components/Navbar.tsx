@@ -37,6 +37,27 @@ export default function Navbar() {
           </Link>
 
           <Link
+            href="/monitoring"
+            className="text-sm text-zinc-400 transition hover:text-white"
+          >
+            Protection
+          </Link>
+
+          <Link
+            href="/quarantine"
+            className="text-sm text-zinc-400 transition hover:text-white"
+          >
+            Quarantine
+          </Link>
+
+          <Link
+            href="/scan"
+            className="text-sm text-zinc-400 transition hover:text-white"
+          >
+            Scan
+          </Link>
+
+          <Link
             href="/upload"
             className="text-sm text-zinc-400 transition hover:text-white"
           >

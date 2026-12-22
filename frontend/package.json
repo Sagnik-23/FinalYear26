@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:desktop": "node -e \"process.env.DESKTOP_EXPORT='1'; require('child_process').execFileSync(process.execPath, [require.resolve('next/dist/bin/next'), 'build'], { stdio: 'inherit', env: process.env })\"",
     "start": "next start",
     "lint": "eslint"
   },

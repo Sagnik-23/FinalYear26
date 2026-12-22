@@ -165,7 +165,7 @@ function DashboardContent() {
               {analyses.slice(0, 10).map((item) => (
                 <div
                   key={item.id}
-                  onClick={() => router.push(`/analysis/${item.id}`)}
+                  onClick={() => router.push(`/analysis?id=${item.id}`)}
                   className="group flex cursor-pointer flex-col gap-3 rounded-2xl border border-white/10 bg-black/20 p-5 transition hover:border-emerald-500/30 hover:bg-white/5 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0">

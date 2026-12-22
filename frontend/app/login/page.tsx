@@ -50,7 +50,12 @@ function LoginForm() {
       router.push(getSafeRedirect(searchParams.get("next")));
     } catch (error: unknown) {
       if (axios.isAxiosError(error)) {
-        setErrorMessage(error.response?.data?.message || "Login failed");
+        const message =
+          error.response?.data?.message ||
+          (error.code === "ERR_NETWORK"
+            ? "Unable to reach the authentication server. Ensure the backend is running."
+            : error.message || "Login failed");
+        setErrorMessage(message);
       } else {
         setErrorMessage("An unexpected error occurred during login.");
       }

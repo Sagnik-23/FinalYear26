@@ -128,7 +128,7 @@ function UploadContent() {
       }
 
       setTimeout(() => {
-        router.push(`/analysis/${res.data.analysisId}`);
+        router.push(`/analysis?id=${res.data.analysisId}`);
       }, 600);
     } catch (error: unknown) {
       if (axios.isAxiosError(error)) {
@@ -360,7 +360,7 @@ function UploadContent() {
                   {history.map((item) => (
                     <div
                       key={item.id}
-                      onClick={() => router.push(`/analysis/${item.id}`)}
+                      onClick={() => router.push(`/analysis?id=${item.id}`)}
                       className="group cursor-pointer rounded-2xl border border-white/10 bg-black/20 p-5 transition duration-300 hover:border-emerald-500/30 hover:bg-white/5"
                     >
                       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
