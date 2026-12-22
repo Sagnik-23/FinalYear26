@@ -1,0 +1,36 @@
+appId: com.peguardian.desktop
+productName: PE Guardian
+copyright: Copyright © 2026 PE Guardian
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  # Exported static Next.js frontend served on 127.0.0.1 ephemeral port
+  - from: ../frontend/out
+    to: web
+  # Read-only Windows Authenticode signature helper (WinVerifyTrust + CryptQueryObject)
+  - from: dist/bin/pe-guardian-sigcheck.exe
+    to: bin/pe-guardian-sigcheck.exe
+  # Pure-JS static PE analysis modules ONLY (zero .env, zero DB creds, zero JWT secret, zero bcrypt)
+  - from: ../backend/src/utils/peParser.js
+    to: analysis/utils/peParser.js
+  - from: ../backend/src/services/peAnalyser.service.js
+    to: analysis/services/peAnalyser.service.js
+  - from: ../backend/src/services/mlInference.service.js
+    to: analysis/services/mlInference.service.js
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: ../frontend/app/favicon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PE Guardian
+  deleteAppDataOnUninstall: false

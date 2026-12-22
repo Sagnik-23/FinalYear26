@@ -1,0 +1,41 @@
+name: Feature Request
+description: Propose an improvement or new capability for PE Guardian
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Security Warning:** Do **not** include real malware samples, passwords, API keys, JWT secrets, or other confidential data in public issues.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Being Addressed
+      description: Describe the limitation or workflow pain point this request solves.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Improvement
+      description: Explain how the feature or enhancement should behave.
+    validations:
+      required: true
+
+  - type: textarea
+    id: benefits
+    attributes:
+      label: Expected Benefits
+      description: Who benefits and what improves (accuracy, usability, safety, maintainability)?
+    validations:
+      required: true
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Potential Security Implications
+      description: Consider host execution risk, filesystem permissions, IPC boundaries, offline privacy, or secret handling.
+    validations:
+      required: true

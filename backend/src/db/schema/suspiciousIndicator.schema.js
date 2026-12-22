@@ -4,6 +4,7 @@ import {
   integer,
   text,
   varchar,
+  index,
 } from "drizzle-orm/pg-core";
 
 import { analysesTable } from "./analyses.schema.js";
@@ -28,5 +29,8 @@ export const suspiciousIndicatorsTable = pgTable(
     }).notNull(),
 
     description: text("description").notNull(),
-  }
+  },
+  (table) => [
+    index("suspicious_indicators_analysis_id_idx").on(table.analysisId),
+  ]
 );

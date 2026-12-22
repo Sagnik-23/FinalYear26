@@ -3,18 +3,16 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import {
-  Shield,
-  Lock,
-  Mail,
-  User,
-} from "lucide-react";
-import api from "@/lib/axios";
+import { Shield, Lock, Mail, User, AlertCircle } from "lucide-react";
 import axios from "axios";
+import api from "@/lib/axios";
+import { useAuth } from "@/context/AuthContext";
 
 export default function RegisterPage() {
   const router = useRouter();
+  const { login } = useAuth();
   const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     name: "",
     email: "",
@@ -22,6 +20,7 @@ export default function RegisterPage() {
   });
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setErrorMessage(null);
     setFormData({
       ...formData,
       [e.target.name]: e.target.value,
@@ -30,19 +29,38 @@ export default function RegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMessage(null);
+
+    if (formData.password.length < 8) {
+      setErrorMessage("Password must be at least 8 characters long.");
+      return;
+    }
 
     try {
       setLoading(true);
 
-      await api.post("/auth/register", formData);
+      const res = await api.post("/auth/register", {
+        name: formData.name.trim(),
+        email: formData.email.trim(),
+        password: formData.password,
+      });
 
-      router.push("/login");
-    } catch (error: unknown) {
-      console.error(error);
-      if (axios.isAxiosError(error)) {
-        alert(error.response?.data?.message || "Registration failed");
+      if (res.data?.token && res.data?.user) {
+        login(res.data.token, res.data.user);
+        router.push("/dashboard");
       } else {
-        alert("An unexpected error occurred during registration.");
+        router.push("/login");
+      }
+    } catch (error: unknown) {
+      if (axios.isAxiosError(error)) {
+        const message =
+          error.response?.data?.message ||
+          (error.code === "ERR_NETWORK"
+            ? "Unable to reach the authentication server. Ensure the backend is running."
+            : error.message || "Registration failed");
+        setErrorMessage(message);
+      } else {
+        setErrorMessage("An unexpected error occurred during registration.");
       }
     } finally {
       setLoading(false);
@@ -76,6 +94,13 @@ export default function RegisterPage() {
           </p>
         </div>
 
+        {errorMessage && (
+          <div className="mb-5 flex items-start gap-2 rounded-2xl border border-red-500/30 bg-red-500/10 p-3.5 text-sm text-red-300">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-5">
           {/* Name */}
@@ -90,7 +115,10 @@ export default function RegisterPage() {
               <input
                 type="text"
                 name="name"
+                value={formData.name}
                 required
+                minLength={2}
+                autoComplete="name"
                 placeholder="Enter your name"
                 className="w-full bg-transparent p-4 text-white outline-none placeholder:text-zinc-600"
                 onChange={handleChange}
@@ -110,7 +138,9 @@ export default function RegisterPage() {
               <input
                 type="email"
                 name="email"
+                value={formData.email}
                 required
+                autoComplete="email"
                 placeholder="Enter your email"
                 className="w-full bg-transparent p-4 text-white outline-none placeholder:text-zinc-600"
                 onChange={handleChange}
@@ -130,8 +160,11 @@ export default function RegisterPage() {
               <input
                 type="password"
                 name="password"
+                value={formData.password}
                 required
-                placeholder="Create a password"
+                minLength={8}
+                autoComplete="new-password"
+                placeholder="Minimum 8 characters"
                 className="w-full bg-transparent p-4 text-white outline-none placeholder:text-zinc-600"
                 onChange={handleChange}
               />

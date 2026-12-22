@@ -1,37 +1,36 @@
-import jwt from "jsonwebtoken";
+import { verifyJwtToken } from "../utils/token.js";
 
-export const verifyToken = async (req, res, next) => {
+export const verifyToken = (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
 
-    if (!authHeader) {
+    if (!authHeader || typeof authHeader !== "string") {
       return res.status(401).json({
         success: false,
         message: "No token provided",
       });
     }
 
-    const token = authHeader.split(" ")[1];
-
-    if (!token) {
+    const parts = authHeader.trim().split(/\s+/);
+    if (parts.length !== 2 || parts[0].toLowerCase() !== "bearer" || !parts[1]) {
       return res.status(401).json({
         success: false,
         message: "Invalid token format",
       });
     }
 
-    const decoded = jwt.verify(
-      token,
-      process.env.JWT_SECRET
-    );
+    const decoded = verifyJwtToken(parts[1]);
 
-    req.user = decoded;
+    req.user = {
+      id: decoded.id,
+      email: decoded.email,
+    };
 
-    next();
+    return next();
   } catch (error) {
     return res.status(401).json({
       success: false,
-      message: "Unauthorized",
+      message: error.name === "TokenExpiredError" ? "Token expired" : "Unauthorized",
     });
   }
 };

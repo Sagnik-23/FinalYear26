@@ -5,13 +5,14 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:desktop": "node -e \"process.env.DESKTOP_EXPORT='1'; require('child_process').execFileSync(process.execPath, [require.resolve('next/dist/bin/next'), 'build'], { stdio: 'inherit', env: process.env })\"",
     "start": "next start",
     "lint": "eslint"
   },
   "dependencies": {
     "axios": "^1.20.0",
     "lucide-react": "^1.52.0",
-    "next": "^16.4.0",
+    "next": "^16.4.5",
     "react": "19.2.4",
     "react-dom": "19.2.4"
   },
@@ -21,7 +22,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^16.4.0",
+    "eslint-config-next": "^16.4.5",
     "tailwindcss": "^4",
     "typescript": "^5.9.3"
   }

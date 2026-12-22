@@ -15,11 +15,10 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "PE-Header Analysis",
-  description: "A tool to analyze PE headers and extract relevant information.",
+  title: "PE Guardian — Static PE Malware Analysis",
+  description:
+    "Static Windows Portable Executable analysis platform for PE headers, section entropy, import heuristics, and SHA-256 caching.",
 };
-
-
 
 export default function RootLayout({
   children,
@@ -29,11 +28,11 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
     >
-      <body className="min-h-full flex flex-col">
+      <body className="min-h-full flex flex-col bg-black text-white">
         <AuthProvider>
-        <Navbar />
+          <Navbar />
           {children}
         </AuthProvider>
       </body>

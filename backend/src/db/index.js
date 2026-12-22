@@ -1,9 +1,11 @@
-import dotenv from "dotenv";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
+import { env } from "../config/env.js";
 
-dotenv.config();
+if (!env.databaseUrl) {
+  throw new Error("DATABASE_URL environment variable is required to initialize the database.");
+}
 
-const sql = neon(process.env.DATABASE_URL);
+const sql = neon(env.databaseUrl);
 
 export const db = drizzle(sql);
